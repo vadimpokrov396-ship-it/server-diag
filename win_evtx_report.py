@@ -43,6 +43,11 @@ RULES = {
     ('User32', 1074): ('info', 'штатная перезагрузка/выключение (кто и почему)'),
     ('WLMS', 100): ('bad', 'истёк срок лицензии/ознакомительной версии Windows — служба WLMS выключает сервер каждый час'),
     ('EventLog', 6006): ('info', 'журнал событий остановлен (выключение)'),
+    ('Service Control Manager', 7045): ('info', 'установлена новая служба или драйвер (что ставили перед сбоем)'),
+    ('MsiInstaller', 1033): ('info', 'установка программы (MSI)'),
+    ('MsiInstaller', 11707): ('info', 'программа установлена (MSI)'),
+    ('Wininit', 1001): ('info', 'при загрузке выполнялась проверка диска (chkdsk) — результат в деталях'),
+    ('WindowsUpdateClient', 20): ('warn', 'обновление Windows не установилось'),
 }
 rx_prov = re.compile(r'<Provider Name="([^"]+)"'); rx_id = re.compile(r'<EventID[^>]*>(\d+)</EventID>')
 rx_level = re.compile(r'<Level>(\d)</Level>')
@@ -94,7 +99,7 @@ def scan(path):
                         try:
                             if datetime.datetime.strptime(ts, '%Y-%m-%d %H:%M:%S') < SINCE: break
                         except ValueError: pass
-                        data = ' | '.join((n + '=' if n else '') + clean(v) for n, v in rx_data.findall(x) if clean(v))[:220]
+                        data = ' | '.join((n + '=' if n else '') + clean(v) for n, v in rx_data.findall(x) if clean(v))[:420 if eid == 1074 else 220]
                         hits[(sev, prov, eid, txt)].append((ts, data)); break
     except Exception as e:
         print('!! 🟡 не удалось прочитать %s: %s' % (os.path.basename(path), e))
@@ -311,6 +316,19 @@ if traces:
     if lb and lt >= lb and idle < 1:
         print('!! ℹ️ после последней активности Windows (%s UTC) новых загрузок Windows нет (последняя загрузка — %s UTC)%s. Если сервер «не загружается» — сбой в самом начале загрузки, до запуска Windows (в журналах его не видно): порядок загрузки/диск в BIOS, загрузчик, проверка диска (chkdsk) или зависание на обновлениях — посмотрите экран сервера через KVM' % (
             lt.strftime('%Y-%m-%d %H:%M'), lb.strftime('%Y-%m-%d %H:%M'), (', перед этим Windows штатно уходила на перезагрузку/выключение в ' + planned[-1][:16] + ' UTC') if planned else ', штатного выключения перед этим не было (сброс/зависание)'))
+    # сервер выключил сам пользователь (Пуск → «Завершение работы» вместо «Отключиться») и с тех пор Windows не загружалась — он просто выключен
+    offs = []
+    for (sev, prov, eid, txt), ev in allh.items():
+        if eid == 1074 and 'user32' in prov.lower():
+            for ts, d in ev:
+                f = dict(x.split('=', 1) for x in re.split(r'\s*\|\s*', d) if '=' in x)
+                kind = f.get('param5', '').lower(); who = f.get('param1', '').lower(); usr = f.get('param7', '')
+                if re.search(r'power off|shutdown|выключение|завершение работы', kind) and not re.search(r'restart|перезагруз|перезапуск', f.get('param5', '').lower()) \
+                        and re.search(r'explorer\.exe|shutdown\.exe|winlogon|startmenuexperiencehost|shellexperiencehost', who) and usr and 'NT AUTHORITY' not in usr.upper():
+                    offs.append((ts, usr.split('\\')[-1]))
+    if offs and lb and _dt(max(offs)[0]) and _dt(max(offs)[0]) >= lb:
+        ots, ousr = max(offs)
+        print('!! 🟡 сервер ВЫКЛЮЧИЛ сам пользователь %s в %s UTC (штатное «Завершение работы»), после этого Windows не загружалась — сервер просто выключен. Частая ситуация: в сеансе RDP нажали «Завершение работы» вместо «Отключиться». Достаточно включить сервер' % (ousr, ots[:16]))
     if lb and lt >= lb and idle >= 1:
         print('!! 🟡 Windows вероятно зависла: после последней загрузки %s UTC она работала минимум до %s UTC, затем %.1f дн. до этой диагностики ничего не записала на диск и ни разу не перезагрузилась — система висела (или сервер был выключен) с ~%s UTC. Сверьте с историей POWER/PING в панели' % (lb.strftime('%Y-%m-%d %H:%M'), lt.strftime('%Y-%m-%d %H:%M'), idle, lt.strftime('%Y-%m-%d %H:%M')))
 print('\n---- event logs read')

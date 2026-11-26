@@ -188,6 +188,27 @@ if [ -n "$WINROOT" ]; then
     ac=$(timeout 300 $PY "$ACC" "$WINROOT" "$DAYS" 2>&1); echo "$ac" >> "$SEC"
     while IFS= read -r l; do ISSUES+=("${l#!! }"); done < <(echo "$ac" | grep '^!! ')
   fi
+  # частые причины «пропал доступ / не загружается» на стороне Windows: RDP, брандмауэр, IP, безопасный режим, обновления, chkdsk
+  # и что ставили перед сбоем (VPN, антивирус, сетевой фильтр) — по реестру, без сторонних модулей
+  CHG="$DIR/win_changes.py"
+  [ -f "$CHG" ] || { curl -fsSL "${DIAG_BASE:-https://raw.githubusercontent.com/vadimpokrov396-ship-it/server-diag/main}/win_changes.py" -o /tmp/win_changes.py 2>/dev/null && CHG=/tmp/win_changes.py; [ -f /tmp/win_accounts.py ] || cp "$ACC" /tmp/win_accounts.py 2>/dev/null; }
+  if [ -f "$CHG" ] && has python3; then
+    echo "  + настройки доступа и что меняли перед сбоем (реестр)..."
+    sec "Access settings and recent changes (RDP, firewall, network, updates, installed software)"
+    MYIPS=$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | paste -sd, -)
+    ch=$(timeout 240 $PY "$CHG" "$WINROOT" "$DAYS" "$MYIPS" 2>&1); echo "$ch" >> "$SEC"
+    while IFS= read -r l; do ISSUES+=("${l#!! }"); done < <(echo "$ch" | grep '^!! ')
+  fi
+  # системный диск заполнен — Windows не может войти в профиль, обновиться и писать журналы
+  WM=$(findmnt -no TARGET -T "$WINROOT" 2>/dev/null)
+  if [ -n "$WM" ]; then
+    FREE=$(df -Pm "$WM" 2>/dev/null | awk 'NR==2{print $4}'); TOT=$(df -Pm "$WM" 2>/dev/null | awk 'NR==2{print $2}')
+    if [ -n "$FREE" ] && [ -n "$TOT" ] && [ "$TOT" -gt 0 ]; then
+      echo "системный диск Windows: свободно ${FREE} МБ из ${TOT} МБ" >> "$SEC"
+      if [ "$FREE" -lt 500 ]; then bad "системный диск Windows ЗАПОЛНЕН: свободно ${FREE} МБ из $((TOT/1024)) ГБ — Windows не может загрузить профиль пользователя, установить обновления и работать нормально; частая причина «чёрный экран после входа» и «не пускает по RDP»"
+      elif [ "$FREE" -lt 3000 ] || [ $((FREE*100/TOT)) -lt 3 ]; then warn "на системном диске Windows почти нет места: свободно ${FREE} МБ из $((TOT/1024)) ГБ — обновления и вход по RDP могут не работать"; fi
+    fi
+  fi
 fi
 
 # Полные SMART-логи каждого диска (smartctl -x) — для поля «Entire SMART log» в заявке дата-центру
